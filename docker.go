@@ -120,7 +120,8 @@ func backgroundFetchSizes() {
 	}
 }
 
-func getDockerStats() ([]ContainerStats, error) {
+// listContainers fetches every container from Docker, running or not.
+func listContainers() ([]dockerContainer, error) {
 	resp, err := dockerClient.Get(fmt.Sprintf("%s/containers/json?all=1", dockerEndpoint))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
@@ -136,6 +137,26 @@ func getDockerStats() ([]ContainerStats, error) {
 		return nil, err
 	}
 
+	return dcs, nil
+}
+
+// containerCounts splits the container list into running and sleeping, where
+// sleeping is everything that is not running.
+func containerCounts(dcs []dockerContainer) *ContainerCounts {
+	var counts ContainerCounts
+	for _, dc := range dcs {
+		if strings.ToLower(dc.State) == "running" {
+			counts.Running++
+		} else {
+			counts.Sleeping++
+		}
+	}
+	return &counts
+}
+
+// containerStats builds the detail rows for the containers passing filter,
+// fetching live CPU/memory for the running ones.
+func containerStats(dcs []dockerContainer, filter containerFilter) []ContainerStats {
 	containerDiskMu.RLock()
 	expired := time.Now().After(containerDiskExpiry) || len(containerDiskCache) == 0
 	containerDiskMu.RUnlock()
@@ -147,6 +168,7 @@ func getDockerStats() ([]ContainerStats, error) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	results := make([]ContainerStats, 0, len(dcs))
+	var live []ContainerStats // Guarded by mu
 
 	for _, dc := range dcs {
 		name := dc.Id[:12]
@@ -157,6 +179,10 @@ func getDockerStats() ([]ContainerStats, error) {
 		// Security Prefix Stripping
 		if stripPrefix != "" {
 			name = strings.TrimPrefix(name, stripPrefix)
+		}
+
+		if !filter.matches(name) {
+			continue
 		}
 
 		cstat := ContainerStats{
@@ -188,7 +214,7 @@ func getDockerStats() ([]ContainerStats, error) {
 				lastContainerStatsMu.Unlock()
 
 				mu.Lock()
-				results = append(results, cs)
+				live = append(live, cs)
 				mu.Unlock()
 			}(dc, cstat)
 		} else {
@@ -197,7 +223,8 @@ func getDockerStats() ([]ContainerStats, error) {
 	}
 
 	wg.Wait()
-	return results, nil
+
+	return append(results, live...)
 }
 
 type singleStat struct {
@@ -241,7 +268,7 @@ func fetchContainerStat(id string) (singleStat, error) {
 		if cpus == 0 {
 			cpus = 1 // Fallback
 		}
-		s.cpu = (cpuDelta / systemDelta) * cpus * 100.0
+		s.cpu = round2((cpuDelta / systemDelta) * cpus * 100.0)
 	}
 
 	return s, nil

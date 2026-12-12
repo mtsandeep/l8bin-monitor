@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"math"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/disk"
 	"github.com/shirou/gopsutil/v3/host"
@@ -32,7 +33,7 @@ func getSystemStats() (SystemStats, error) {
 	cpuPercents, err := cpu.Percent(0, false)
 	if err == nil && len(cpuPercents) > 0 {
 		inst := cpuPercents[0]
-		stats.CPUBurst = inst
+		stats.CPUBurst = round2(inst)
 		
 		cpuSmaMutex.Lock()
 		cpuHistory[cpuIdx] = inst
@@ -45,7 +46,7 @@ func getSystemStats() (SystemStats, error) {
 		for i := 0; i < cpuCount; i++ {
 			sum += cpuHistory[i]
 		}
-		stats.CPUAvg = sum / float64(cpuCount)
+		stats.CPUAvg = round2(sum / float64(cpuCount))
 		cpuSmaMutex.Unlock()
 	}
 
@@ -76,7 +77,7 @@ func getSystemStats() (SystemStats, error) {
 	// Load
 	l, err := load.Avg()
 	if err == nil {
-		stats.Load = []float64{l.Load1, l.Load5, l.Load15}
+		stats.Load = []float64{round2(l.Load1), round2(l.Load5), round2(l.Load15)}
 	}
 
 	return stats, nil
@@ -152,4 +153,9 @@ func fetchDiskStatsInBackground() {
 	}
 	diskStatsExpiry = time.Now().Add(1 * time.Hour)
 	diskStatsMu.Unlock()
+}
+
+// round2 keeps numbers to two decimals on the wire
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }

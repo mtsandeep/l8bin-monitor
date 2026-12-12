@@ -33,6 +33,11 @@ type ContainerStats struct {
 	Disk   int64   `json:"disk"`
 }
 
+type ContainerCounts struct {
+	Running  int `json:"running"`
+	Sleeping int `json:"sleeping"`
+}
+
 type HostInfo struct {
 	Hostname string `json:"hostname"`
 	OS       string `json:"os"`
@@ -70,10 +75,35 @@ type DockerProcesses struct {
 }
 
 type AllStats struct {
-	System      SystemStats      `json:"system"`
-	Containers  []ContainerStats `json:"containers"`
-	DockerProcs DockerProcesses  `json:"docker_procs"`
-	Host        HostInfo         `json:"host"`
-	Monitor     MonitorStats     `json:"monitor"`
-	Timestamp   int64            `json:"timestamp"`
+	System          SystemStats      `json:"system"`
+	ContainerCounts *ContainerCounts `json:"container_counts,omitempty"`
+	Containers      []ContainerStats `json:"containers"`
+	DockerProcs     DockerProcesses  `json:"docker_procs"`
+	Host            HostInfo         `json:"host"`
+	Monitor         MonitorStats     `json:"monitor"`
+	Timestamp       int64            `json:"timestamp"`
+}
+
+// streamHostInfo is the host section of a /stream event. Only the uptime
+// changes, so the static fields are left empty, and thereby left out, on
+// every event after a connection's first.
+type streamHostInfo struct {
+	Hostname string `json:"hostname,omitempty"`
+	OS       string `json:"os,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Uptime   uint64 `json:"uptime"`
+	CPUModel string `json:"cpuModel,omitempty"`
+	CPUCores int    `json:"cpuCores,omitempty"`
+}
+
+// streamStats is the wire shape of a /stream event: AllStats with every
+// optional section the subscriber did not ask for left out.
+type streamStats struct {
+	System          SystemStats       `json:"system"`
+	ContainerCounts *ContainerCounts  `json:"container_counts,omitempty"`
+	Containers      *[]ContainerStats `json:"containers,omitempty"`
+	DockerProcs     *DockerProcesses  `json:"docker_procs,omitempty"`
+	Host            streamHostInfo    `json:"host"`
+	Monitor         MonitorStats      `json:"monitor"`
+	Timestamp       int64             `json:"timestamp"`
 }

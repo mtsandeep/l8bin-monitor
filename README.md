@@ -231,3 +231,62 @@ location /stats/stream {
     proxy_cache off;
 }
 ```
+
+---
+
+## 7. 🔌 HTTP API
+
+### 7.1: Endpoints
+
+| Endpoint           | Description                                                                            |
+| :----------------- | :------------------------------------------------------------------------------------ |
+| `GET /stream`      | Server-Sent Events, one JSON event per `--interval`. Sections are opt-in (see below). |
+| `GET /all`         | Full JSON snapshot, every section.                                                    |
+| `GET /stats`       | System section only (CPU, load, RAM, swap, disk).                                     |
+| `GET /containers`  | Full container list with CPU, memory and disk.                                        |
+
+### 7.2: Stream Sections
+
+Every `/stream` connection receives the **base** payload. The heavy sections are only collected and sent when a connection asks for them, so a viewer who is not looking at them costs neither bandwidth nor Docker API calls.
+
+| Query Param        | Adds to the Payload                                                                          |
+| :----------------- | :------------------------------------------------------------------------------------------- |
+| _(none)_           | `system`, `container_counts`, `host`, `monitor`, `timestamp`                                 |
+| `containers=all`   | `containers`: every container with live CPU / memory                                         |
+| `containers=a,b,c` | `containers`: only the rows whose name contains `a`, `b` or `c` (case-insensitive substring) |
+| `docker_procs=1`   | `docker_procs`: Docker daemon processes grouped by name                                       |
+
+**Examples:**
+
+```bash
+# Base only: CPU, load, memory, swap, storage and container counts
+curl -N http://127.0.0.1:5008/stream
+
+# Base + the CPU / memory / disk of every container
+curl -N http://127.0.0.1:5008/stream?containers=all
+
+# Base + only the containers matching those names, + the Docker daemon processes
+curl -N "http://127.0.0.1:5008/stream?containers=dashboard,caddy&docker_procs=1"
+```
+
+> [!NOTE]
+> A section that was not asked for is left out of the event entirely, not sent as `null`. A section that was asked for but has nothing to report is sent as `[]`. To change sections, close the `EventSource` and open a new one with the new query: the first event of a connection always matches what it asked for.
+
+> [!NOTE]
+> Numbers are rounded to two decimals. The static `host` fields only go out on a connection's first event; every later event carries just `"host": {"uptime": …}`, so cache the rest client-side.
+
+### 7.3: Payload
+
+```json
+{
+  "system": { "cpu_burst": 3.1, "cpu_avg": 2.9, "ram": { "used": 1, "total": 2 }, "swap": { "used": 0, "total": 0 }, "disk": { "used": 3, "total": 4 }, "load": [0.1, 0.1, 0.1] },
+  "container_counts": { "running": 5, "sleeping": 8 },
+  "containers": [{ "id": "3e8dc0cd", "name": "l8b-dashboard", "status": "running", "cpu": 0.4, "memory": 12345678, "disk": 4587520 }],
+  "docker_procs": { "total_ram": 222000000, "groups": [{ "name": "containerd-shim", "count": 5, "ram": 1000, "swap": 0 }], "processes": [{ "id": "a1b2c3d4", "name": "containerd-shim", "ram": 1000, "swap": 0 }] },
+  "host": { "hostname": "fs1", "os": "linux", "platform": "debian", "uptime": 11842283, "cpuModel": "Intel Xeon Processor", "cpuCores": 1 },
+  "monitor": { "memory_mb": 10.8, "uptime": 9, "version": "v1.4.0", "goroutines": 6 },
+  "timestamp": 1796982482503
+}
+```
+
+`container_counts.sleeping` counts every container that is not running. `/all` always returns every section, with the full `host` object.

@@ -19,6 +19,7 @@ var (
 	dockerProcExpiry time.Time
 	dockerProcMu     sync.RWMutex
 	dockerProcActive bool
+	dockerProcLoaded bool
 )
 
 var dockerProcessPrefixes = []string{
@@ -47,18 +48,28 @@ func isDockerProcess(name string) bool {
 
 func getDockerProcesses() DockerProcesses {
 	dockerProcMu.RLock()
-	if time.Now().Before(dockerProcExpiry) {
-		cached := dockerProcCache
+	cached := dockerProcCache
+	fresh := time.Now().Before(dockerProcExpiry)
+	loaded := dockerProcLoaded
+	dockerProcMu.RUnlock()
+
+	if fresh {
+		return cached
+	}
+
+	if !loaded {
+		// Nothing to serve stale from until the first scan has run, so run it
+		// inline instead of handing back an empty result.
+		fetchDockerProcessesInBackground()
+
+		dockerProcMu.RLock()
+		cached = dockerProcCache
 		dockerProcMu.RUnlock()
 		return cached
 	}
-	dockerProcMu.RUnlock()
 
 	go fetchDockerProcessesInBackground()
 
-	dockerProcMu.RLock()
-	cached := dockerProcCache
-	dockerProcMu.RUnlock()
 	return cached
 }
 
@@ -148,6 +159,7 @@ func fetchDockerProcessesInBackground() {
 	dockerProcMu.Lock()
 	dockerProcCache = dp
 	dockerProcExpiry = time.Now().Add(3 * time.Second)
+	dockerProcLoaded = true
 	dockerProcMu.Unlock()
 }
 

@@ -26,9 +26,13 @@ const diskVal = document.getElementById('disk-val');
 const diskUsedPercLarge = document.getElementById('disk-used-perc-large');
 const diskSteps = document.getElementById('disk-steps');
 
-const containerCount = document.getElementById('container-count');
 const containersList = document.getElementById('containers-list');
 const availableFilters = document.getElementById('available-filters');
+const containersToggle = document.getElementById('containers-toggle');
+const containersChevron = document.getElementById('containers-chevron');
+const containersDetail = document.getElementById('containers-detail');
+const containersSummary = document.getElementById('containers-summary');
+const containersHead = document.getElementById('containers-head');
 
 const hostOs = document.getElementById('host-os');
 const hostCpu = document.getElementById('host-cpu');
@@ -43,17 +47,39 @@ const monitorVer = document.getElementById('monitor-ver');
 const monitorMem = document.getElementById('monitor-mem');
 const monitorUptime = document.getElementById('monitor-uptime');
 
-const dockerProcsSection = document.getElementById('docker-procs-section');
 const dockerProcsToggle = document.getElementById('docker-procs-toggle');
 const dockerProcsChevron = document.getElementById('docker-procs-chevron');
+const dockerProcsHead = document.getElementById('docker-procs-head');
 const dockerProcsDetail = document.getElementById('docker-procs-detail');
 const dockerProcsCount = document.getElementById('docker-procs-count');
 const dockerProcsRam = document.getElementById('docker-procs-ram');
-const dockerProcsGroups = document.getElementById('docker-procs-groups');
 const dockerProcsList = document.getElementById('docker-procs-list');
 
 let lastData = null;
 let activeStatusFilter = null;
+let hostInfo = {};
+let lastFilterHtml = '';
+
+// ═══════ STREAM SECTIONS ═══════
+const streamSections = { containers: false, docker: false };
+
+function loadingRow(label) {
+    return `
+    <div class="p-12 text-center text-slate-500 font-mono text-sm flex flex-col items-center justify-center gap-3">
+        <svg class="animate-spin h-6 w-6 text-indigo-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        Loading ${label}...
+    </div>`;
+}
+
+function streamUrl() {
+    const params = [];
+    if (streamSections.containers) params.push('containers=all');
+    if (streamSections.docker) params.push('docker_procs=1');
+    return `http://127.0.0.1:5008/stream${params.length ? `?${params.join('&')}` : ''}`;
+}
 
 // ═══════ FILTER LOGIC ═══════
 window.setFilter = function (status) {
@@ -62,18 +88,49 @@ window.setFilter = function (status) {
 };
 
 // ═══════ UTILITIES ═══════
+function setStreamSection(name, expanded) {
+    const isContainers = name === 'containers';
+    const detail = isContainers ? containersDetail : dockerProcsDetail;
+    const chevron = isContainers ? containersChevron : dockerProcsChevron;
+    const toggle = isContainers ? containersToggle : dockerProcsToggle;
+
+    if (detail) detail.classList.toggle('hidden', !expanded);
+    if (chevron) chevron.style.transform = expanded ? 'rotate(90deg)' : 'rotate(0deg)';
+    if (toggle) toggle.classList.toggle('rounded-b-none', expanded);
+
+    if (isContainers) {
+        if (containersList) containersList.innerHTML = expanded ? loadingRow('containers') : '';
+        if (availableFilters) availableFilters.innerHTML = '';
+        lastFilterHtml = '';
+    } else {
+        if (dockerProcsList) dockerProcsList.innerHTML = expanded ? loadingRow('processes') : '';
+        if (dockerProcsRam) dockerProcsRam.textContent = '';
+        if (dockerProcsCount) dockerProcsCount.textContent = expanded ? 'loading...' : 'expand for stats';
+    }
+    setSectionLoading(name, true);
+
+    if (streamSections[name] === expanded) return;
+    streamSections[name] = expanded;
+    reconnectStream();
+}
+
+// Column headers and filters wait for data
+function setSectionLoading(name, loading) {
+    if (name === 'containers') {
+        if (containersHead) containersHead.classList.toggle('hidden', loading);
+        if (availableFilters) availableFilters.classList.toggle('hidden', loading);
+    } else {
+        if (dockerProcsHead) dockerProcsHead.classList.toggle('hidden', loading);
+    }
+}
+
+window.toggleContainers = function() {
+    setStreamSection('containers', containersDetail.classList.contains('hidden'));
+};
+
 window.toggleDockerProcs = function() {
     if (!dockerProcsDetail) return;
-    const isHidden = dockerProcsDetail.classList.contains('hidden');
-    if (isHidden) {
-        dockerProcsDetail.classList.remove('hidden');
-        if (dockerProcsChevron) dockerProcsChevron.style.transform = 'rotate(90deg)';
-        if (dockerProcsToggle) dockerProcsToggle.classList.add('rounded-b-none');
-    } else {
-        dockerProcsDetail.classList.add('hidden');
-        if (dockerProcsChevron) dockerProcsChevron.style.transform = 'rotate(0deg)';
-        if (dockerProcsToggle) dockerProcsToggle.classList.remove('rounded-b-none');
-    }
+    setStreamSection('docker', dockerProcsDetail.classList.contains('hidden'));
 };
 
 function setConnectionStatus(status) {
@@ -153,13 +210,15 @@ function updateDashboard(data) {
     // Link status
     setConnectionStatus('live');
 
-    // ── Host Info ──
+    // ── Host Info ── (static fields arrive on the first event only)
     if (data.host) {
-        if (hostOs) hostOs.textContent = data.host.platform || data.host.os;
-        if (hostCpu && data.host.cpuModel) {
-            hostCpu.textContent = data.host.cpuModel.replace(/\(R\)|\(TM\)|\s+/g, ' ').trim();
+        Object.assign(hostInfo, data.host);
+
+        if (hostOs) hostOs.textContent = hostInfo.platform || hostInfo.os;
+        if (hostCpu && hostInfo.cpuModel) {
+            hostCpu.textContent = hostInfo.cpuModel.replace(/\(R\)|\(TM\)|\s+/g, ' ').trim();
         }
-        if (hostUptime) hostUptime.textContent = formatUptime(data.host.uptime);
+        if (hostUptime) hostUptime.textContent = formatUptime(hostInfo.uptime);
     }
 
     // ── System Stats ──
@@ -231,6 +290,9 @@ function updateDashboard(data) {
     }
 
     // ── Containers ──
+    const counts = data.container_counts || countsFrom(data.containers);
+    if (counts) renderContainerCounts(counts.running, counts.sleeping);
+
     if (data.containers) {
         renderContainers(data.containers);
     }
@@ -238,8 +300,6 @@ function updateDashboard(data) {
     // ── Docker Base Processes ──
     if (data.docker_procs) {
         renderDockerProcesses(data.docker_procs);
-    } else {
-        if (dockerProcsSection) dockerProcsSection.classList.add('hidden');
     }
 
     // ── Monitor Self-Stats ──
@@ -250,50 +310,89 @@ function updateDashboard(data) {
     }
 }
 
-function renderDockerProcesses(dp) {
-    if (!dp || !dp.processes || dp.processes.length === 0) {
-        if (dockerProcsSection) dockerProcsSection.classList.add('hidden');
-        return;
-    }
-    if (dockerProcsSection) dockerProcsSection.classList.remove('hidden');
+const listRows = new WeakMap();
+const rowMarkup = new WeakMap();
 
+// Reuses one row element per key instead of rebuilding the list, so a row under
+// the cursor keeps its hover when new data arrives. Rows whose key is in
+// `existing` but not in `items` are hidden and kept for when they come back.
+function syncRows(list, items, keyOf, markupOf, existing) {
+    const rows = listRows.get(list) || new Map();
+    listRows.set(list, rows);
+
+    const shown = new Set(items.map(keyOf));
+    const kept = existing || shown;
+    rows.forEach((row, key) => {
+        if (!kept.has(key)) {
+            rows.delete(key);
+            row.remove();
+        } else if (!shown.has(key)) {
+            row.remove();
+        }
+    });
+
+    const elements = items.map(item => {
+        const key = keyOf(item);
+        let row = rows.get(key);
+        if (!row) {
+            row = document.createElement('div');
+            row.className = 'container-row';
+            rows.set(key, row);
+        }
+        const markup = markupOf(item);
+        if (rowMarkup.get(row) !== markup) {
+            rowMarkup.set(row, markup);
+            row.innerHTML = markup;
+        }
+        return row;
+    });
+
+    // Only touch the DOM when a row was added, removed or moved
+    const same = elements.length === list.children.length && elements.every((row, i) => row === list.children[i]);
+    if (!same) list.replaceChildren(...elements);
+}
+
+function renderDockerProcesses(dp) {
+    if (!dp) return;
+    setSectionLoading('docker', false);
+
+    const processes = dp.processes || [];
     if (dockerProcsCount) {
-        dockerProcsCount.textContent = `${dp.processes.length} process${dp.processes.length !== 1 ? 'es' : ''}`;
+        dockerProcsCount.textContent = `${processes.length} process${processes.length !== 1 ? 'es' : ''}`;
     }
     if (dockerProcsRam) {
         dockerProcsRam.textContent = formatBytes(dp.total_ram);
     }
 
-    if (dockerProcsGroups) {
-        dockerProcsGroups.innerHTML = (dp.groups || []).map(g => {
-            const countStr = g.count > 1 ? ` x${g.count}` : '';
-            return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/60 border border-slate-700/40 text-[0.65rem] font-mono text-slate-300">
-                <span class="font-semibold">${g.name}${countStr}</span>
-                <span class="text-slate-500">${formatBytes(g.ram)}</span>
-            </span>`;
-        }).join('');
-    }
-
     if (dockerProcsList && !dockerProcsDetail.classList.contains('hidden')) {
-        dockerProcsList.innerHTML = dp.processes.map(p => {
-            const swapStr = p.swap > 0 ? formatBytes(p.swap) : '--';
-            return `<div class="container-row">
-                <div class="col-span-2"><span class="c-metric-val text-slate-400">${p.id}</span></div>
-                <div class="col-span-5"><span class="c-name">${p.name}</span></div>
-                <div class="col-span-3 text-right"><span class="c-metric-val">${formatBytes(p.ram)}</span></div>
+        syncRows(dockerProcsList, dp.groups || [], g => g.name, g => {
+            const swapStr = g.swap > 0 ? formatBytes(g.swap) : '--';
+            const badge = g.count > 1 ? `<span class="inline-flex items-center justify-center ml-2 px-1.5 py-0.5 bg-sky-500/15 border border-sky-500/30 text-sky-400 text-[0.55rem] font-mono font-bold leading-none">x${g.count}</span>` : '';
+            return `
+                <div class="col-span-7 flex items-center overflow-hidden gap-1">
+                    <span class="c-name">${g.name}</span>${badge}
+                </div>
+                <div class="col-span-3 text-right"><span class="c-metric-val">${formatBytes(g.ram)}</span></div>
                 <div class="col-span-2 text-right"><span class="c-metric-val text-slate-500">${swapStr}</div>
-            </div>`;
-        }).join('');
+            `;
+        });
     }
 }
 
+function countsFrom(containers) {
+    if (!containers) return null;
+    const running = containers.filter(c => processContainerStatus(c.status) === 'running').length;
+    return { running, sleeping: containers.length - running };
+}
+
+function renderContainerCounts(running, sleeping) {
+    if (hdrContRun) hdrContRun.textContent = running;
+    if (hdrContSleep) hdrContSleep.textContent = sleeping;
+    if (containersSummary) containersSummary.textContent = `${running} running · ${sleeping} idle`;
+}
+
 function renderContainers(containers) {
-    const totalCount = containers.length;
-    const runningCount = containers.filter(c => processContainerStatus(c.status) === 'running').length;
-    const sleepingCount = totalCount - runningCount;
-    if (containerCount) containerCount.textContent = `${runningCount} / ${totalCount} Running`;
-    if (hdrContRun) hdrContRun.textContent = runningCount;
-    if (hdrContSleep) hdrContSleep.textContent = sleepingCount;
+    setSectionLoading('containers', false);
 
     // Dynamic filters
     if (availableFilters) {
@@ -320,7 +419,10 @@ function renderContainers(containers) {
                     </div>`;
         }).join('');
 
-        availableFilters.innerHTML = filterHtml;
+        if (filterHtml !== lastFilterHtml) {
+            lastFilterHtml = filterHtml;
+            availableFilters.innerHTML = filterHtml;
+        }
     }
 
     // Filter list
@@ -330,7 +432,6 @@ function renderContainers(containers) {
     }
 
     if (containersList) {
-        containersList.innerHTML = '';
         if (filtered.length === 0) {
             containersList.innerHTML = `<div class="empty-state p-12 text-center text-slate-500 italic text-sm font-bold bg-black/20">No matching containers</div>`;
         } else {
@@ -340,12 +441,12 @@ function renderContainers(containers) {
                 if (statusA === 'running' && statusB !== 'running') return -1;
                 if (statusA !== 'running' && statusB === 'running') return 1;
                 return a.name.localeCompare(b.name);
-            }).forEach(c => {
+            });
+            const ids = new Set(containers.map(c => c.id));
+            syncRows(containersList, filtered, c => c.id, c => {
                 const status = processContainerStatus(c.status);
-                const row = document.createElement('div');
-                row.className = 'container-row';
-                
-                row.innerHTML = `
+                const running = status === 'running';
+                return `
                     <div class="col-span-1 sm:col-span-2 flex items-center">
                         <span class="status-pill ${status} !px-1.5 sm:!px-2.5">
                             <span class="status-dot"></span>
@@ -356,27 +457,29 @@ function renderContainers(containers) {
                         <span class="c-name" title="${c.name}">${c.name}</span>
                     </div>
                     <div class="col-span-2 text-right">
-                        <span class="c-metric-val">${status === 'running' ? `${(c.cpu || 0).toFixed(1)}%` : '—'}</span>
+                        <span class="c-metric-val">${running ? `${(c.cpu || 0).toFixed(1)}%` : '—'}</span>
                     </div>
                     <div class="col-span-2 text-right">
-                        <span class="c-metric-val">${status === 'running' ? formatBytes(c.memory || 0) : '—'}</span>
+                        <span class="c-metric-val">${running ? formatBytes(c.memory || 0) : '—'}</span>
                     </div>
                     <div class="col-span-2 text-right">
                         <span class="c-metric-val">${formatBytes(c.disk || 0)}</span>
                     </div>
                 `;
-                containersList.appendChild(row);
-            });
+            }, ids);
         }
     }
 }
 
 // ═══════ SSE CONNECTION ═══════
-function connectStream() {
-    setConnectionStatus('connecting');
-    const evtSource = new EventSource("http://127.0.0.1:5008/stream");
+let currentEvtSource = null;
 
-    evtSource.onmessage = (event) => {
+function connectStream(quiet) {
+    if (currentEvtSource) return;
+    if (!quiet) setConnectionStatus('connecting');
+    currentEvtSource = new EventSource(streamUrl());
+
+    currentEvtSource.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
             lastData = data;
@@ -386,11 +489,20 @@ function connectStream() {
         }
     };
 
-    evtSource.onerror = () => {
-        evtSource.close();
+    currentEvtSource.onerror = () => {
+        currentEvtSource.close();
+        currentEvtSource = null;
         setConnectionStatus('offline');
         setTimeout(connectStream, 3000);
     };
+}
+
+function reconnectStream() {
+    if (currentEvtSource) {
+        currentEvtSource.close();
+        currentEvtSource = null;
+    }
+    connectStream(true);
 }
 
 // ═══════ INIT ═══════
